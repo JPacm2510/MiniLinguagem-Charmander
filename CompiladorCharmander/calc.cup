@@ -1,0 +1,327 @@
+import java_cup.runtime.*;
+import java.util.*;
+
+parser code {:
+    scanner s;
+    private List<Stmt> parsedProgram;
+    private int semanticErrorCount;
+
+    private void semanticError(int line, int column, String message) {
+        semanticErrorCount++;
+        System.err.println("Erro semantico na linha " + line + ", coluna " + column + ": " + message);
+    }
+
+    private void validateExpr(Expr expr, Context scope) {
+        if (expr instanceof VariableExpr) {
+            VariableExpr v=(VariableExpr)expr;
+            if (!scope.hasVar(v.name)) semanticError(v.line,v.column,"variavel '" + v.name + "' nao declarada.");
+        } else if (expr instanceof BinaryExpr) {
+            BinaryExpr b=(BinaryExpr)expr; validateExpr(b.left,scope); validateExpr(b.right,scope);
+        } else if (expr instanceof UnaryExpr) {
+            validateExpr(((UnaryExpr)expr).value,scope);
+        }
+    }
+
+    private void validateCondition(Condition condition, Context scope) {
+        CompareCondition c=(CompareCondition)condition;
+        validateExpr(c.left,scope); validateExpr(c.right,scope);
+    }
+
+    private void validateList(List<Stmt> list, Context scope) {
+        for (Stmt stmt:list) {
+            if (stmt instanceof DeclarationStmt) {
+                DeclarationStmt d=(DeclarationStmt)stmt;
+                validateExpr(d.value,scope);
+                if (scope.vars.containsKey(d.name)) semanticError(d.line,d.column,"variavel '" + d.name + "' ja declarada.");
+                else scope.vars.put(d.name,0);
+            } else if (stmt instanceof AssignmentStmt) {
+                AssignmentStmt a=(AssignmentStmt)stmt; validateExpr(a.value,scope);
+                if (!scope.hasVar(a.name)) semanticError(a.line,a.column,"variavel '" + a.name + "' nao declarada.");
+            } else if (stmt instanceof PrintStmt) {
+                validateExpr(((PrintStmt)stmt).value,scope);
+            } else if (stmt instanceof IfStmt) {
+                IfStmt i=(IfStmt)stmt; validateCondition(i.condition,scope);
+                validateList(i.yes,new Context(scope)); validateList(i.no,new Context(scope));
+            } else if (stmt instanceof WhileStmt) {
+                WhileStmt w=(WhileStmt)stmt; validateCondition(w.condition,scope);
+                validateList(w.body,new Context(scope));
+            } else if (stmt instanceof CallStmt) {
+                CallStmt c=(CallStmt)stmt;
+                if (!scope.root().funcs.containsKey(c.name)) semanticError(c.line,c.column,"funcao '" + c.name + "' nao declarada.");
+            }
+        }
+    }
+
+    public static class IdToken {
+        public String text; public int line; public int column;
+        public IdToken(String text, int line, int column) { this.text=text; this.line=line; this.column=column; }
+    }
+    parser(scanner s) { this.s = s; }
+
+    private static class Context {
+        Map<String, Integer> vars = new LinkedHashMap<String, Integer>();
+        Map<String, FunctionStmt> funcs = new LinkedHashMap<String, FunctionStmt>();
+        Context parent;
+        int depth;
+        Context(Context parent) { this.parent = parent; this.depth = parent == null ? 0 : parent.depth; }
+        boolean hasVar(String name) { return vars.containsKey(name) || (parent != null && parent.hasVar(name)); }
+        Integer getVar(String name) {
+            if (vars.containsKey(name)) return vars.get(name);
+            return parent == null ? null : parent.getVar(name);
+        }
+        boolean setVar(String name, int value) {
+            if (vars.containsKey(name)) { vars.put(name, value); return true; }
+            return parent != null && parent.setVar(name, value);
+        }
+        Context root() { return parent == null ? this : parent.root(); }
+    }
+
+    private abstract static class Expr {
+        abstract int eval(Context c);
+        abstract void tree(String indent);
+    }
+    private static class NumberExpr extends Expr {
+        int value;
+        NumberExpr(int value) { this.value = value; }
+        int eval(Context c) { return value; }
+        void tree(String i) { System.out.println(i + "Numero: " + value); }
+    }
+    private static class VariableExpr extends Expr {
+        String name; int line; int column;
+        VariableExpr(String name, int line, int column) { this.name=name; this.line=line; this.column=column; }
+        int eval(Context c) {
+            Integer value = c.getVar(name);
+            if (value == null) {
+                System.err.println("Erro semantico na linha " + line + ", coluna " + column + ": variavel '" + name + "' nao declarada.");
+                return 0;
+            }
+            return value;
+        }
+        void tree(String i) { System.out.println(i + "Variavel: " + name); }
+    }
+    private static class BinaryExpr extends Expr {
+        Expr left, right; String op;
+        BinaryExpr(Expr left, String op, Expr right) { this.left=left; this.op=op; this.right=right; }
+        int eval(Context c) {
+            int a=left.eval(c), b=right.eval(c);
+            if (op.equals("+")) return a+b;
+            if (op.equals("-")) return a-b;
+            return a*b;
+        }
+        void tree(String i) { System.out.println(i + "Operador: " + op); left.tree(i + "  "); right.tree(i + "  "); }
+    }
+    private static class UnaryExpr extends Expr {
+        Expr value;
+        UnaryExpr(Expr value) { this.value=value; }
+        int eval(Context c) { return -value.eval(c); }
+        void tree(String i) { System.out.println(i + "Menos unario"); value.tree(i + "  "); }
+    }
+
+    private abstract static class Condition {
+        abstract boolean eval(Context c);
+        abstract void tree(String indent);
+    }
+    private static class CompareCondition extends Condition {
+        Expr left, right; String op;
+        CompareCondition(Expr left, String op, Expr right) { this.left=left; this.op=op; this.right=right; }
+        boolean eval(Context c) {
+            int a=left.eval(c), b=right.eval(c);
+            if (op.equals(">")) return a>b;
+            if (op.equals("<")) return a<b;
+            if (op.equals(">=")) return a>=b;
+            if (op.equals("<=")) return a<=b;
+            if (op.equals("==")) return a==b;
+            return a!=b;
+        }
+        void tree(String i) { System.out.println(i + "Comparacao: " + op); left.tree(i + "  "); right.tree(i + "  "); }
+    }
+
+    private abstract static class Stmt {
+        abstract void run(Context c);
+        abstract void tree(String indent);
+    }
+    private static class DeclarationStmt extends Stmt {
+        String name; Expr value; int line; int column;
+        DeclarationStmt(String name, Expr value, int line, int column) { this.name=name; this.value=value; this.line=line; this.column=column; }
+        void run(Context c) {
+            if (c.vars.containsKey(name)) System.err.println("Erro semantico na linha " + line + ": variavel '" + name + "' ja declarada.");
+            else c.vars.put(name, value.eval(c));
+        }
+        void tree(String i) { System.out.println(i + "Declaracao: " + name); value.tree(i + "  "); }
+    }
+    private static class AssignmentStmt extends Stmt {
+        String name; Expr value; int line; int column;
+        AssignmentStmt(String name, Expr value, int line, int column) { this.name=name; this.value=value; this.line=line; this.column=column; }
+        void run(Context c) {
+            int n=value.eval(c);
+            if (!c.setVar(name,n)) System.err.println("Erro semantico na linha " + line + ", coluna " + column + ": variavel '" + name + "' nao declarada.");
+        }
+        void tree(String i) { System.out.println(i + "Atribuicao: " + name); value.tree(i + "  "); }
+    }
+    private static class PrintStmt extends Stmt {
+        Expr value;
+        PrintStmt(Expr value) { this.value=value; }
+        void run(Context c) { System.out.println(value.eval(c)); }
+        void tree(String i) { System.out.println(i + "Exibicao"); value.tree(i + "  "); }
+    }
+    private static class IfStmt extends Stmt {
+        Condition condition; List<Stmt> yes, no;
+        IfStmt(Condition condition, List<Stmt> yes, List<Stmt> no) { this.condition=condition; this.yes=yes; this.no=no; }
+        void run(Context c) { Context scope=new Context(c); runList(condition.eval(c) ? yes : no, scope); }
+        void tree(String i) {
+            System.out.println(i + "Se"); condition.tree(i + "  ");
+            System.out.println(i + "  Entao"); treeList(yes,i + "    ");
+            if (!no.isEmpty()) { System.out.println(i + "  Senao"); treeList(no,i + "    "); }
+        }
+    }
+    private static class WhileStmt extends Stmt {
+        Condition condition; List<Stmt> body; int line;
+        WhileStmt(Condition condition, List<Stmt> body, int line) { this.condition=condition; this.body=body; this.line=line; }
+        void run(Context c) {
+            int count=0;
+            while (condition.eval(c)) {
+                if (count++ >= 10000) { System.err.println("Erro semantico na linha " + line + ": repeticao interrompida apos 10000 ciclos."); break; }
+                runList(body,new Context(c));
+            }
+        }
+        void tree(String i) { System.out.println(i + "Repeticao enquanto"); condition.tree(i + "  "); treeList(body,i + "  "); }
+    }
+    private static class FunctionStmt extends Stmt {
+        String name; List<Stmt> body; int line;
+        FunctionStmt(String name, List<Stmt> body, int line) { this.name=name; this.body=body; this.line=line; }
+        void run(Context c) { }
+        void tree(String i) { System.out.println(i + "Funcao: " + name); treeList(body,i + "  "); }
+    }
+    private static class CallStmt extends Stmt {
+        String name; int line; int column;
+        CallStmt(String name, int line, int column) { this.name=name; this.line=line; this.column=column; }
+        void run(Context c) {
+            FunctionStmt f=c.root().funcs.get(name);
+            if (f==null) { System.err.println("Erro semantico na linha " + line + ", coluna " + column + ": funcao '" + name + "' nao declarada."); return; }
+            if (c.depth>=100) { System.err.println("Erro semantico na linha " + line + ": limite de chamadas da funcao atingido."); return; }
+            Context local=new Context(c.root()); local.depth=c.depth+1; runList(f.body,local);
+        }
+        void tree(String i) { System.out.println(i + "Chamada de funcao: " + name); }
+    }
+    private static void runList(List<Stmt> list, Context c) { for (Stmt s:list) s.run(c); }
+    private static void treeList(List<Stmt> list, String indent) { for (Stmt s:list) s.tree(indent); }
+
+    public void executeProgram() {
+        Context global=new Context(null);
+        for (Stmt s:parsedProgram) if (s instanceof FunctionStmt) {
+            FunctionStmt f=(FunctionStmt)s;
+            if (global.funcs.containsKey(f.name)) semanticError(f.line,1,"funcao '" + f.name + "' ja declarada.");
+            else global.funcs.put(f.name,f);
+        }
+        System.out.println("Arvore sintatica:");
+        treeList(parsedProgram,"  ");
+        Context mainScope=new Context(null);
+        mainScope.funcs.putAll(global.funcs);
+        Context functionGlobals=new Context(null);
+        functionGlobals.funcs.putAll(global.funcs);
+        for (Stmt s:parsedProgram) if (s instanceof DeclarationStmt) functionGlobals.vars.put(((DeclarationStmt)s).name,0);
+        for (Stmt s:parsedProgram) {
+            if (s instanceof FunctionStmt) validateList(((FunctionStmt)s).body,new Context(functionGlobals));
+            else validateList(Collections.singletonList(s),mainScope);
+        }
+        if (semanticErrorCount > 0) {
+            System.err.println("Programa nao executado devido a erros semanticos.");
+            return;
+        }
+        for (Stmt s:parsedProgram) if (!(s instanceof FunctionStmt)) s.run(global);
+        System.out.println("Tabela de simbolos:");
+        if (global.vars.isEmpty()) System.out.println("  (vazia)");
+        for (Map.Entry<String,Integer> e:global.vars.entrySet()) System.out.println("  " + e.getKey() + " = " + e.getValue());
+    }
+
+    public void syntax_error(Symbol token) {
+        int line = token.left < 0 ? s.currentLine() : token.left;
+        int column = token.right < 0 ? s.currentColumn() : token.right;
+        System.err.println("Erro sintatico na linha " + line + ", coluna " + column + ".");
+    }
+    public void unrecovered_syntax_error(Symbol token) throws Exception {
+        throw new Exception("Erro sintatico nao recuperavel.");
+    }
+:}
+
+scan with {: return s.next_token(); :};
+
+terminal CHAR_DECL, PRINT, IF, ELSE, FUNCTION, SEMI, ASSIGN, PLUS, MINUS, TIMES;
+terminal Integer WHILE;
+terminal LPAREN, RPAREN, LBRACE, RBRACE, GT, LT, GE, LE, EQ, NE, UMINUS;
+terminal Integer NUMBER;
+terminal parser.IdToken ID;
+
+non terminal program;
+non terminal List top_items, statements, block, else_block;
+non terminal Stmt top_item, statement, function_decl;
+non terminal Expr expr;
+non terminal Condition condition;
+
+precedence left PLUS, MINUS;
+precedence left TIMES;
+precedence right UMINUS;
+
+program ::= top_items:s {: parsedProgram=s; :};
+
+top_items ::= top_items:a top_item:s {: a.add(s); RESULT=a; :}
+           | {: RESULT=new ArrayList(); :}
+;
+
+top_item ::= statement:s {: RESULT=s; :}
+          | function_decl:f {: RESULT=f; :}
+
+;
+
+statements ::= statements:a statement:s {: a.add(s); RESULT=a; :}
+             | {: RESULT=new ArrayList(); :}
+;
+
+block ::= LBRACE statements:s RBRACE {: RESULT=s; :};
+else_block ::= ELSE block:s {: RESULT=s; :}
+             | {: RESULT=new ArrayList(); :}
+;
+
+statement ::= CHAR_DECL ID:name ASSIGN expr:value SEMI
+              {: RESULT=new DeclarationStmt(name.text,value,name.line,name.column); :}
+            | ID:name ASSIGN expr:value SEMI
+              {: RESULT=new AssignmentStmt(name.text,value,name.line,name.column); :}
+            | PRINT LPAREN expr:value RPAREN SEMI
+              {: RESULT=new PrintStmt(value); :}
+            | IF LPAREN condition:c RPAREN block:yes else_block:no
+              {: RESULT=new IfStmt(c,yes,no); :}
+            | WHILE:w LPAREN condition:c RPAREN block:body
+              {: RESULT=new WhileStmt(c,body,w.intValue()); :}
+            | ID:name LPAREN RPAREN SEMI
+              {: RESULT=new CallStmt(name.text,name.line,name.column); :}
+;
+
+function_decl ::= FUNCTION ID:name LPAREN RPAREN block:body
+                  {: RESULT=new FunctionStmt(name.text,body,name.line); :}
+;
+
+condition ::= expr:a GT expr:b {: RESULT=new CompareCondition(a,">",b); :}
+            | expr:a LT expr:b {: RESULT=new CompareCondition(a,"<",b); :}
+            | expr:a GE expr:b {: RESULT=new CompareCondition(a,">=",b); :}
+            | expr:a LE expr:b {: RESULT=new CompareCondition(a,"<=",b); :}
+            | expr:a EQ expr:b {: RESULT=new CompareCondition(a,"==",b); :}
+            | expr:a NE expr:b {: RESULT=new CompareCondition(a,"!=",b); :}
+;
+
+expr ::= expr:a PLUS expr:b   {: RESULT=new BinaryExpr(a,"+",b); :}
+       | expr:a MINUS expr:b  {: RESULT=new BinaryExpr(a,"-",b); :}
+       | expr:a TIMES expr:b  {: RESULT=new BinaryExpr(a,"*",b); :}
+       | MINUS expr:a         {: RESULT=new UnaryExpr(a); :} %prec UMINUS
+       | LPAREN expr:a RPAREN {: RESULT=a; :}
+       | NUMBER:n             {: RESULT=new NumberExpr(n.intValue()); :}
+       | ID:name              {: RESULT=new VariableExpr(name.text,name.line,name.column); :}
+;
+
+
+
+
+
+
+
+
+
